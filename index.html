@@ -175,7 +175,7 @@ if (!navigator.bluetooth) {
 async function connect() {
   try {
     device = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: "ESL_" }],
+      filters: [{ name: "N_E_PAPER" }, { namePrefix: "ESL_" }],
       optionalServices: [EPD_SVC, OTA_SVC, RXTX_SVC, "battery_service", TEMP_SVC],
     });
     device.addEventListener("gattserverdisconnected", onDisconnected);
@@ -189,7 +189,7 @@ async function connect() {
     await ota.startNotifications();
     ota.addEventListener("characteristicvaluechanged", e => otaWaiter && otaWaiter(new Uint8Array(e.target.value.buffer)));
     $("connState").textContent = "Connected to " + device.name;
-    $("sName").textContent = device.name.replace("ESL_", "");
+    $("sName").textContent = device.name;
     $("connected").hidden = false; $("connectBtn").hidden = true; $("disconnectBtn").hidden = false;
     $("connMsg").classList.remove("show");
     log("connected " + device.name);

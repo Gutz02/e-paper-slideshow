@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E-paper slideshow</title>
+<style>
+  :root {
+    --bg: #f4f3ef; --card: #ffffff; --ink: #1d1d1b; --muted: #6b6a66;
+    --line: #dddbd4; --accent: #1f5f8b; --accent-ink: #ffffff; --bad: #a3322a; --ok: #2c6e3f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.5rem; margin: 8px 0 4px; }
+  h2 { font-size: 1.1rem; margin: 0 0 12px; }
+  p.lead { color: var(--muted); margin: 0 0 16px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  button { font: inherit; padding: 9px 14px; border-radius: 7px; border: 1px solid var(--line); background: #fff; color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.small { padding: 4px 9px; font-size: .85rem; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .stat .k { font-size: .8rem; color: var(--muted); }
+  .stat .v { font-size: 1.15rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  canvas.panel { width: 100%; max-width: 500px; aspect-ratio: 250 / 122; image-rendering: pixelated; border: 1px solid var(--ink); background: #fff; display: block; }
+  .slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .slot { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .slot.current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+  .slot canvas { width: 100%; aspect-ratio: 250 / 122; image-rendering: pixelated; border: 1px solid var(--line); display: block; background: repeating-linear-gradient(45deg, #f6f6f3, #f6f6f3 6px, #ecebe6 6px, #ecebe6 12px); }
+  .slot .row { justify-content: space-between; margin-top: 6px; }
+  label { font-size: .9rem; }
+  input[type=number] { width: 4.5em; font: inherit; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
+  input[type=range] { width: 180px; }
+  select { font: inherit; padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: #fff; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  #log { font: 12px/1.4 ui-monospace, monospace; color: var(--muted); max-height: 140px; overflow: auto; white-space: pre-wrap; }
+  .msg { padding: 8px 10px; border-radius: 6px; margin-top: 10px; display: none; }
+  .msg.show { display: block; }
+  .msg.bad { background: #f8e5e3; color: var(--bad); }
+  .msg.ok { background: #e3f1e7; color: var(--ok); }
+  .progress { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 8px; display: none; }
+  .progress.show { display: block; }
+  .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>E-paper slideshow</h1>
+  <p class="lead">Upload pictures to the e-paper label over Bluetooth. The label shows them in a shuffled order and changes the picture by itself every so often.</p>
+
+  <section id="connectCard">
+    <div class="row">
+      <button class="primary" id="connectBtn">Connect to label</button>
+      <button id="disconnectBtn" hidden>Disconnect</button>
+      <span id="connState" class="muted">Not connected</span>
+    </div>
+    <p class="muted" id="support"></p>
+    <div class="msg" id="connMsg"></div>
+  </section>
+
+  <div id="connected" hidden>
+    <section>
+      <h2>Label</h2>
+      <div class="stats">
+        <div class="stat"><div class="k">Battery</div><div class="v" id="sBattery">–</div></div>
+        <div class="stat"><div class="k">Temperature</div><div class="v" id="sTemp">–</div></div>
+        <div class="stat"><div class="k">Slideshow</div><div class="v" id="sOn">–</div></div>
+        <div class="stat"><div class="k">Next picture in</div><div class="v" id="sNext">–</div></div>
+        <div class="stat"><div class="k">Pictures stored</div><div class="v" id="sCount">–</div></div>
+        <div class="stat"><div class="k">Label</div><div class="v" id="sName">–</div></div>
+      </div>
+      <p class="muted">The label waits while you're connected: it changes the picture after you disconnect.</p>
+    </section>
+
+    <section>
+      <h2>Add a picture</h2>
+      <div class="row">
+        <input type="file" id="file" accept="image/*">
+      </div>
+      <div id="editor" hidden>
+        <div class="row" style="margin-top:12px">
+          <label>Framing
+            <select id="fit">
+              <option value="fill">Fill (crop edges)</option>
+              <option value="fit">Fit (white borders)</option>
+            </select>
+          </label>
+          <label>Style
+            <select id="mode">
+              <option value="dither">Dithered (photos)</option>
+              <option value="threshold">Black &amp; white (drawings, text)</option>
+            </select>
+          </label>
+          <label><input type="checkbox" id="invert"> Invert</label>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <label>Brightness <input type="range" id="level" min="-100" max="100" value="0"></label>
+          <button class="small" id="resetLevel">Reset</button>
+        </div>
+        <p class="muted" style="margin:10px 0 6px">Exactly what the label will show (250 × 122 pixels):</p>
+        <canvas class="panel" id="preview" width="250" height="122"></canvas>
+        <div class="row" style="margin-top:12px">
+          <button class="primary" id="addBtn">Add to slideshow</button>
+          <label><input type="checkbox" id="showNow" checked> Show it right away</label>
+        </div>
+        <div class="progress" id="upProg"><div></div></div>
+        <div class="msg" id="upMsg"></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Pictures on the label</h2>
+      <div class="row" style="margin-bottom:10px">
+        <button id="previewBtn">Load previews</button>
+        <span class="muted" id="previewNote">Reads the pictures back from the label (a few seconds each).</span>
+      </div>
+      <div class="progress" id="pvProg"><div></div></div>
+      <div class="slots" id="slots"></div>
+      <p class="muted" id="noSlots" hidden>No pictures yet.</p>
+    </section>
+
+    <section>
+      <h2>Settings</h2>
+      <div class="row">
+        <label>Change every <input type="number" id="minM" min="1" max="255"> to <input type="number" id="maxM" min="1" max="255"> minutes (random)</label>
+        <button id="intervalBtn">Save</button>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button id="onBtn">Turn slideshow on</button>
+        <button id="offBtn">Pause (keep current picture)</button>
+        <button id="clockBtn">Show clock instead</button>
+      </div>
+      <p class="muted">A picture change uses about 0.04 mAh; at 10–60 minutes the batteries last roughly 6–9 months.</p>
+      <div class="msg" id="setMsg"></div>
+    </section>
+
+    <section>
+      <details><summary class="muted">Log</summary><div id="log"></div></details>
+    </section>
+  </div>
+</main>
+
+<script>
+// Protocol: see esl_slideshow.py / Firmware/src/epd_ble_service.c in the project.
+const EPD_SVC = "13187b10-eba9-a3ba-044e-83d3217d9a38";
+const EPD_CHR = "4b646063-6264-f3a7-8941-e65356ea82fe"; // write commands, read status
+const OTA_SVC = "0000221f-0000-1000-8000-00805f9b34fb";
+const OTA_CHR = "0000331f-0000-1000-8000-00805f9b34fb"; // 04 addr -> 20 bytes of flash (notify)
+const RXTX_SVC = "00001f10-0000-1000-8000-00805f9b34fb";
+const RXTX_CHR = "00001f1f-0000-1000-8000-00805f9b34fb"; // DD time: set the clock
+const TEMP_SVC = 0x181a, TEMP_CHR = 0x2a1f;
+const W = 250, H = 122, IMG_BYTES = 4000, SLOTS = 48, SLOT_BASE = 0x40000, SLOT_SIZE = 0x1000;
+const CHUNK = 240;
+const ERRORS = ["ok", "bad slot number", "slot is empty", "image too large", "bad interval"];
+
+const $ = id => document.getElementById(id);
+let device, epd, ota, rxtx, battChr, tempChr;
+let status = null, statusAt = 0, pollTimer, tickTimer, busy = false;
+const previews = {}; // slot -> Uint8Array(4000), this session only
+
+function log(s) { const l = $("log"); l.textContent += s + "\n"; l.scrollTop = l.scrollHeight; }
+function msg(id, text, ok) { const m = $(id); m.textContent = text; m.className = "msg show " + (ok ? "ok" : "bad"); if (ok) setTimeout(() => m.classList.remove("show"), 5000); }
+function progress(id, frac) { const p = $(id); p.classList.toggle("show", frac !== null); if (frac !== null) p.firstElementChild.style.width = (frac * 100).toFixed(1) + "%"; }
+
+if (!navigator.bluetooth) {
+  $("support").textContent = "This browser can't use Bluetooth. Use Chrome or Edge on Android, Windows, macOS or ChromeOS. On iPhone/iPad use the Bluefy app. On Linux, Chrome needs chrome://flags/#enable-experimental-web-platform-features turned on.";
+  $("connectBtn").disabled = true;
+}
+
+// ---------- BLE ----------
+async function connect() {
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: "ESL_" }],
+      optionalServices: [EPD_SVC, OTA_SVC, RXTX_SVC, "battery_service", TEMP_SVC],
+    });
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    $("connState").textContent = "Connecting to " + device.name + " …";
+    const server = await connectRetry(device);
+    epd = await (await server.getPrimaryService(EPD_SVC)).getCharacteristic(EPD_CHR);
+    ota = await (await server.getPrimaryService(OTA_SVC)).getCharacteristic(OTA_CHR);
+    rxtx = await (await server.getPrimaryService(RXTX_SVC)).getCharacteristic(RXTX_CHR);
+    try { battChr = await (await server.getPrimaryService("battery_service")).getCharacteristic("battery_level"); } catch (e) { battChr = null; }
+    try { tempChr = await (await server.getPrimaryService(TEMP_SVC)).getCharacteristic(TEMP_CHR); } catch (e) { tempChr = null; }
+    await ota.startNotifications();
+    ota.addEventListener("characteristicvaluechanged", e => otaWaiter && otaWaiter(new Uint8Array(e.target.value.buffer)));
+    $("connState").textContent = "Connected to " + device.name;
+    $("sName").textContent = device.name.replace("ESL_", "");
+    $("connected").hidden = false; $("connectBtn").hidden = true; $("disconnectBtn").hidden = false;
+    $("connMsg").classList.remove("show");
+    log("connected " + device.name);
+    await refresh(true);
+    pollTimer = setInterval(() => { if (!busy) refresh(false).catch(e => log("poll: " + e)); }, 10000);
+    tickTimer = setInterval(showNext, 1000);
+  } catch (e) {
+    if (e.name !== "NotFoundError") msg("connMsg", "Could not connect: " + e.message + ". Move closer and try again.");
+    $("connState").textContent = "Not connected";
+    log("connect: " + e);
+  }
+}
+
+// The label advertises every 3 s, so the first attempt sometimes times out
+async function connectRetry(dev) {
+  for (let i = 1; ; i++) {
+    try { return await dev.gatt.connect(); }
+    catch (e) { log("connect attempt " + i + ": " + e.message); if (i >= 4) throw e; }
+  }
+}
+
+function onDisconnected() {
+  clearInterval(pollTimer); clearInterval(tickTimer);
+  $("connected").hidden = true; $("connectBtn").hidden = false; $("disconnectBtn").hidden = true;
+  $("connState").textContent = "Disconnected. The slideshow continues on the label.";
+  log("disconnected");
+}
+
+async function cmd(bytes) { await epd.writeValueWithResponse(Uint8Array.from(bytes)); }
+
+async function readStatus() {
+  const v = await epd.readValue(); const d = new DataView(v.buffer);
+  const slots = [];
+  for (let n = 0; n < SLOTS; n++) if (d.getUint8(6 + (n >> 3)) & (1 << (n & 7))) slots.push(n);
+  status = { on: d.getUint8(1), lo: d.getUint8(2), hi: d.getUint8(3), current: d.getUint8(4) === 0xff ? null : d.getUint8(4),
+             count: d.getUint8(5), slots, next: d.getUint16(12, true), mv: d.getUint16(14, true), err: d.getUint8(16) };
+  statusAt = Date.now();
+  return status;
+}
+
+async function refresh(full) {
+  const s = await readStatus();
+  let batt = s.mv ? (s.mv / 1000).toFixed(2) + " V" : "–";
+  if (battChr) { try { batt += " · " + (await battChr.readValue()).getUint8(0) + "%"; } catch (e) {} }
+  $("sBattery").textContent = batt;
+  if (tempChr) { try { $("sTemp").textContent = ((await tempChr.readValue()).getInt16(0, true) / 10).toFixed(1) + " °C"; } catch (e) {} }
+  $("sOn").textContent = s.on ? `On, ${s.lo}–${s.hi} min` : "Off";
+  $("sCount").textContent = `${s.count} of ${SLOTS}`;
+  if (full || document.activeElement !== $("minM") && document.activeElement !== $("maxM")) { $("minM").value = s.lo; $("maxM").value = s.hi; }
+  showNext(); renderSlots();
+}
+
+function showNext() {
+  if (!status) return;
+  if (!status.on || !status.count) { $("sNext").textContent = "–"; return; }
+  if (!status.next) { $("sNext").textContent = "after disconnect"; return; }
+  // The label doesn't change while connected: show its remaining time, frozen
+  // at the last read, and note it continues after disconnecting
+  const left = status.next;
+  $("sNext").textContent = `${Math.floor(left / 60)} min ${left % 60} s`;
+}
+
+// ---------- slots ----------
+function renderSlots() {
+  const box = $("slots"); box.innerHTML = "";
+  $("noSlots").hidden = status.slots.length > 0;
+  for (const n of status.slots) {
+    const div = document.createElement("div");
+    div.className = "slot" + (n === status.current ? " current" : "");
+    const c = document.createElement("canvas"); c.width = W; c.height = H;
+    if (previews[n]) drawBuffer(c, previews[n]);
+    const row = document.createElement("div"); row.className = "row";
+    const label = document.createElement("span"); label.className = "muted";
+    label.textContent = "#" + n + (n === status.current ? " · on screen" : "");
+    const btns = document.createElement("span"); btns.className = "row";
+    const show = document.createElement("button"); show.className = "small"; show.textContent = "Show";
+    show.onclick = () => guarded(async () => { await cmd([0x12, n]); await refresh(); });
+    const del = document.createElement("button"); del.className = "small"; del.textContent = "Delete";
+    del.onclick = () => guarded(async () => { if (!confirm("Delete picture #" + n + "?")) return; await cmd([0x11, n]); delete previews[n]; await refresh(); });
+    btns.append(show, del); row.append(label, btns); div.append(c, row); box.append(div);
+  }
+}
+
+// Flash read over the OTA characteristic: 04 addr(4, big-endian) -> notify 20 bytes
+let otaWaiter = null;
+function otaRead(addr) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => { otaWaiter = null; reject(new Error("read timeout")); }, 3000);
+    otaWaiter = d => { clearTimeout(t); otaWaiter = null; resolve(d); };
+    ota.writeValueWithResponse(Uint8Array.from([0x04, addr >>> 24, (addr >> 16) & 255, (addr >> 8) & 255, addr & 255])).catch(reject);
+  });
+}
+
+async function loadPreviews() {
+  const todo = status.slots.filter(n => !previews[n]);
+  const reads = Math.ceil(IMG_BYTES / 20);
+  for (let i = 0; i < todo.length; i++) {
+    const n = todo[i], buf = new Uint8Array(reads * 20);
+    for (let r = 0; r < reads; r++) {
+      buf.set((await otaRead(SLOT_BASE + n * SLOT_SIZE + r * 20)).subarray(0, 20), r * 20);
+      if (r % 10 === 0) progress("pvProg", (i + r / reads) / todo.length);
+    }
+    previews[n] = buf.subarray(0, IMG_BYTES);
+    renderSlots();
+  }
+  progress("pvProg", null);
+}
+
+// ---------- image conversion ----------
+// Label buffer: pixel (x, y) is bit (0x80 >> (y & 7)) of byte (y >> 3) + (249 - x) * 16; 0 = black
+function packBuffer(bw) {
+  const buf = new Uint8Array(IMG_BYTES).fill(0xff);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
+    if (bw[y * W + x]) buf[(y >> 3) + (W - 1 - x) * 16] &= ~(0x80 >> (y & 7));
+  return buf;
+}
+function drawBuffer(canvas, buf) {
+  const ctx = canvas.getContext("2d"), im = ctx.createImageData(W, H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const black = !(buf[(y >> 3) + (W - 1 - x) * 16] & (0x80 >> (y & 7)));
+    const i = (y * W + x) * 4, v = black ? 0 : 255;
+    im.data[i] = im.data[i + 1] = im.data[i + 2] = v; im.data[i + 3] = 255;
+  }
+  ctx.putImageData(im, 0, 0);
+}
+
+let srcImage = null, currentBuf = null;
+function convert() {
+  if (!srcImage) return;
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H);
+  const iw = srcImage.naturalWidth, ih = srcImage.naturalHeight;
+  const scale = $("fit").value === "fill" ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
+  const dw = iw * scale, dh = ih * scale;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(srcImage, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  const px = ctx.getImageData(0, 0, W, H).data;
+  const level = +$("level").value * 1.28, invert = $("invert").checked;
+  const g = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    let v = 0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2] + level;
+    g[i] = invert ? 255 - v : v;
+  }
+  const bw = new Uint8Array(W * H); // 1 = black
+  if ($("mode").value === "threshold") {
+    for (let i = 0; i < W * H; i++) bw[i] = g[i] < 128 ? 1 : 0;
+  } else { // Floyd-Steinberg
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x, old = g[i], nv = old < 128 ? 0 : 255, err = old - nv;
+      bw[i] = nv ? 0 : 1;
+      if (x + 1 < W) g[i + 1] += err * 7 / 16;
+      if (y + 1 < H) { if (x) g[i + W - 1] += err * 3 / 16; g[i + W] += err * 5 / 16; if (x + 1 < W) g[i + W + 1] += err / 16; }
+    }
+  }
+  currentBuf = packBuffer(bw);
+  drawBuffer($("preview"), currentBuf);
+}
+
+$("file").onchange = () => {
+  const f = $("file").files[0]; if (!f) return;
+  const img = new Image();
+  img.onload = () => {
+    srcImage = img; $("editor").hidden = false;
+    // Already a 250x122 black/white picture: keep it exactly
+    $("mode").value = (img.naturalWidth === W && img.naturalHeight === H) ? "threshold" : "dither";
+    convert();
+  };
+  img.src = URL.createObjectURL(f);
+};
+for (const id of ["fit", "mode", "invert", "level"]) $(id).addEventListener("input", convert);
+$("resetLevel").onclick = () => { $("level").value = 0; convert(); };
+
+// ---------- actions ----------
+async function guarded(fn) {
+  if (busy) return; busy = true;
+  document.querySelectorAll("#connected button").forEach(b => b.disabled = true);
+  try { await fn(); } catch (e) { log("error: " + e); alert("Something went wrong: " + e.message); }
+  finally { busy = false; document.querySelectorAll("#connected button").forEach(b => b.disabled = false); }
+}
+
+$("connectBtn").onclick = connect;
+$("disconnectBtn").onclick = () => device && device.gatt.disconnect();
+$("previewBtn").onclick = () => guarded(loadPreviews);
+
+$("addBtn").onclick = () => guarded(async () => {
+  const s = await readStatus();
+  const slot = [...Array(SLOTS).keys()].find(n => !s.slots.includes(n));
+  if (slot === undefined) { msg("upMsg", "The label is full (48 pictures). Delete one first."); return; }
+  const buf = currentBuf;
+  await cmd([0x00, 0xff]); await cmd([0x02, 0x00, 0x00]);
+  for (let i = 0; i < buf.length; i += CHUNK) {
+    await cmd([0x03, ...buf.subarray(i, i + CHUNK)]);
+    progress("upProg", (i + CHUNK) / buf.length);
+  }
+  await cmd([0x10, slot]);
+  const after = await readStatus();
+  progress("upProg", null);
+  if (after.err || !after.slots.includes(slot)) { msg("upMsg", "Saving failed: " + (ERRORS[after.err] || after.err)); return; }
+  previews[slot] = buf;
+  if ($("showNow").checked) await cmd([0x12, slot]);
+  msg("upMsg", `Saved as picture #${slot}.` + ($("showNow").checked ? " The label is refreshing (about 15 s)." : ""), true);
+  await refresh();
+});
+
+$("intervalBtn").onclick = () => guarded(async () => {
+  const lo = +$("minM").value, hi = +$("maxM").value;
+  if (!(lo >= 1 && hi <= 255 && lo <= hi)) { msg("setMsg", "Use 1–255 minutes, with the first number not larger than the second."); return; }
+  await cmd([0x13, lo, hi]); const s = await readStatus();
+  s.err ? msg("setMsg", "Not saved: " + ERRORS[s.err]) : msg("setMsg", `Saved: every ${lo}–${hi} minutes.`, true);
+  await refresh();
+});
+$("onBtn").onclick = () => guarded(async () => { await cmd([0x14, 1]); msg("setMsg", "Slideshow on: next picture after you disconnect.", true); await refresh(); });
+$("offBtn").onclick = () => guarded(async () => { await cmd([0x14, 0]); msg("setMsg", "Paused: the current picture stays.", true); await refresh(); });
+$("clockBtn").onclick = () => guarded(async () => {
+  const t = Math.floor(Date.now() / 1000) - new Date().getTimezoneOffset() * 60; // local time for the clock face
+  await rxtx.writeValueWithResponse(Uint8Array.from([0xdd, t >>> 24, (t >> 16) & 255, (t >> 8) & 255, t & 255]));
+  await cmd([0x05]);
+  msg("setMsg", "Clock screen on (slideshow off). Turn the slideshow on to go back.", true);
+  await refresh();
+});
+</script>
+</body>
+</html>
